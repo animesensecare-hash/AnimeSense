@@ -46,7 +46,8 @@ const PORT = process.env.PORT || 3000;
 
 const CONFIG = {
   SHOPIFY_DOMAIN: process.env.SHOPIFY_STORE_DOMAIN,
-  SHOPIFY_ADMIN_TOKEN: process.env.SHOPIFY_ADMIN_TOKEN,
+  SHOPIFY_CLIENT_ID: process.env.SHOPIFY_CLIENT_ID,
+  SHOPIFY_CLIENT_SECRET: process.env.SHOPIFY_CLIENT_SECRET,
   SHOPIFY_WEBHOOK_SECRET: process.env.SHOPIFY_WEBHOOK_SECRET,
   SHOP_NAME: process.env.SHOP_NAME || 'AnimeSense',
   SHOP_SUPPORT_NUMBER: process.env.SHOP_SUPPORT_NUMBER || '',
@@ -467,9 +468,35 @@ function generateInvoicePDF(order, items) {
 
 // ============================ SHOPIFY HELPERS ===============================
 
-function shopifyHeaders() {
+let shopifyTokenCache = { token: null, expiresAt: 0 };
+
+async function getShopifyAccessToken() {
+  if (shopifyTokenCache.token && Date.now() < shopifyTokenCache.expiresAt - 5 * 60 * 1000) {
+    return shopifyTokenCache.token;
+  }
+  const res = await fetch(`https://${CONFIG.SHOPIFY_DOMAIN}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_id: CONFIG.SHOPIFY_CLIENT_ID,
+      client_secret: CONFIG.SHOPIFY_CLIENT_SECRET,
+      grant_type: 'client_credentials',
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) {
+    throw new Error(`Shopify token request failed: ${res.status} ${JSON.stringify(data)}`);
+  }
+  shopifyTokenCache = {
+    token: data.access_token,
+    expiresAt: Date.now() + (data.expires_in || 86399) * 1000,
+  };
+  return shopifyTokenCache.token;
+}
+
+async function shopifyHeaders() {
   return {
-    'X-Shopify-Access-Token': CONFIG.SHOPIFY_ADMIN_TOKEN,
+    'X-Shopify-Access-Token': await getShopifyAccessToken(),
     'Content-Type': 'application/json',
     Accept: 'application/json',
   };
@@ -477,7 +504,7 @@ function shopifyHeaders() {
 
 async function shopifyGet(path) {
   const url = `https://${CONFIG.SHOPIFY_DOMAIN}/admin/api/2024-01${path}`;
-  const res = await fetch(url, { headers: shopifyHeaders() });
+  const res = await fetch(url, { headers: await shopifyHeaders() });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new Error(`Shopify GET ${path} failed: ${res.status} ${text}`);
@@ -489,7 +516,7 @@ async function shopifyPut(path, body) {
   const url = `https://${CONFIG.SHOPIFY_DOMAIN}/admin/api/2024-01${path}`;
   const res = await fetch(url, {
     method: 'PUT',
-    headers: shopifyHeaders(),
+    headers: await shopifyHeaders(),
     body: JSON.stringify(body),
   });
   if (!res.ok) {
@@ -1117,7 +1144,7 @@ const pendingPrepaid = new Map(); // razorpayOrderId -> {data, checkout, created
 async function shopifyGraphQL(query, variables) {
   const res = await fetch(`${SHOPIFY_API}/graphql.json`, {
     method: 'POST',
-    headers: { ...shopifyHeaders(), Accept: 'application/json' },
+    headers: await shopifyHeaders(),
     body: JSON.stringify({ query, variables }),
   });
   const json = await res.json().catch(() => ({}));
@@ -1128,7 +1155,7 @@ async function shopifyGraphQL(query, variables) {
 async function shopifyREST(method, pathName, body) {
   const res = await fetch(SHOPIFY_API + pathName, {
     method,
-    headers: shopifyHeaders(),
+    headers: await shopifyHeaders(),
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
